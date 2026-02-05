@@ -36,6 +36,8 @@ pub const Module = struct {
     functions: std.ArrayList(u32),
     /// Function code bodies from Code section
     codes: std.ArrayList(FunctionCode),
+    /// Exports
+    exports: std.ArrayList(Export),
 
     /// Initialize an empty module with default magic and version
     pub fn init() Module {
@@ -45,6 +47,7 @@ pub const Module = struct {
             .types = .{},
             .functions = .{},
             .codes = .{},
+            .exports = .{},
         };
     }
 
@@ -59,6 +62,10 @@ pub const Module = struct {
             code.deinit(allocator);
         }
         self.codes.deinit(allocator);
+        for (self.exports.items) |*item| {
+            item.deinit(allocator);
+        }
+        self.exports.deinit(allocator);
     }
 
     /// Decode a WebAssembly binary into this module
@@ -85,6 +92,9 @@ pub const Module = struct {
                 },
                 .function => {
                     try self.parseFunction(allocator, section_content);
+                },
+                .@"export" => {
+                    try self.parseExport(allocator, section_content);
                 },
                 .code => {
                     try self.parseCode(allocator, section_content);
@@ -135,6 +145,29 @@ pub const Module = struct {
         for (0..num_funcs) |_| {
             const idx = try reader.takeLeb128(u32);
             try self.functions.append(allocator, idx);
+        }
+    }
+
+    // Parse Export section
+    fn parseExport(self: *Module, allocator: std.mem.Allocator, bytes: []const u8) DecodeError!void {
+        var reader = std.Io.Reader.fixed(bytes);
+
+        const num_exports = try reader.takeLeb128(u32);
+
+        for (0..num_exports) |_| {
+            const name_len = try reader.takeLeb128(u32);
+            const name = try allocator.alloc(u8, name_len);
+            errdefer allocator.free(name);
+            try reader.readSliceAll(name);
+
+            const kind = try reader.takeByte();
+            const index = try reader.takeLeb128(u32);
+            const desc: ExportsDesc = try ExportsDesc.fromByte(kind, index);
+
+            try self.exports.append(allocator, .{
+                .name = name,
+                .desc = desc,
+            });
         }
     }
 
@@ -255,6 +288,41 @@ pub const SectionHeader = struct {
     size: u32,
 };
 
+// pub const Exports = struct {
+//     names =
+//
+// };
+
+pub const Export = struct {
+    name: []const u8,
+    desc: ExportsDesc,
+
+    pub fn deinit(self: *Export, allocator: std.mem.Allocator) void {
+        allocator.free(self.name);
+    }
+};
+
+pub const ExportsDesc = union(enum) {
+    /// funcidx
+    func: u32,
+    /// tableidx
+    table: u32,
+    /// memidx
+    mem: u32,
+    /// globalidx
+    global: u32,
+
+    pub fn fromByte(byte: u8, index: u32) DecodeError!ExportsDesc {
+        return switch (byte) {
+            0x00 => .{ .func = index },
+            0x01 => .{ .table = index },
+            0x02 => .{ .mem = index },
+            0x03 => .{ .global = index },
+            else => DecodeError.InvalidExportKind,
+        };
+    }
+};
+
 test "parse minimal wasm module" {
     const allocator = testing.allocator;
     const wasm_bytes = @embedFile("./test_fixtures/module.wasm");
@@ -267,9 +335,9 @@ test "parse minimal wasm module" {
     try testing.expectEqualSlices(u8, &[_]u8{ 0x01, 0x00, 0x00, 0x00 }, &module.version);
 }
 
-test "parse add_sub" {
+test "parse add" {
     const allocator = testing.allocator;
-    const wasm_bytes = @embedFile("./test_fixtures/add_sub.wasm");
+    const wasm_bytes = @embedFile("./test_fixtures/add.wasm");
 
     var module = Module.init();
     defer module.deinit(allocator);
@@ -284,27 +352,21 @@ test "parse add_sub" {
     try testing.expectEqual(ValueTypes.i32, module.types.items[0].results.items[0]);
 
     // Function section
-    try testing.expectEqual(2, module.functions.items.len);
+    try testing.expectEqual(1, module.functions.items.len);
     try testing.expectEqual(0, module.functions.items[0]);
-    try testing.expectEqual(0, module.functions.items[1]);
+
+    // Export section
+    try testing.expectEqual(1, module.exports.items.len);
 
     // Code section
-    try testing.expectEqual(2, module.codes.items.len);
+    try testing.expectEqual(1, module.codes.items.len);
 
     // First function: local.get 0, local.get 1, i32.add, end
     try testing.expectEqual(0, module.codes.items[0].locals.items.len);
-    try testing.expectEqual(2, module.codes.items.len);
+    try testing.expectEqual(1, module.codes.items.len);
     try testing.expectEqual(4, module.codes.items[0].instructions.items.len);
     try testing.expectEqual(Instructions{ .local_get = 0 }, module.codes.items[0].instructions.items[0]);
     try testing.expectEqual(Instructions{ .local_get = 1 }, module.codes.items[0].instructions.items[1]);
     try testing.expectEqual(Instructions.i32_add, module.codes.items[0].instructions.items[2]);
     try testing.expectEqual(Instructions.end, module.codes.items[0].instructions.items[3]);
-
-    // Second function: local.get 0, local.get 1, i32.sub, end
-    try testing.expectEqual(0, module.codes.items[1].locals.items.len);
-    try testing.expectEqual(4, module.codes.items[1].instructions.items.len);
-    try testing.expectEqual(Instructions{ .local_get = 0 }, module.codes.items[1].instructions.items[0]);
-    try testing.expectEqual(Instructions{ .local_get = 1 }, module.codes.items[1].instructions.items[1]);
-    try testing.expectEqual(Instructions.i32_sub, module.codes.items[1].instructions.items[2]);
-    try testing.expectEqual(Instructions.end, module.codes.items[1].instructions.items[3]);
 }

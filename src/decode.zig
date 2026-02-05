@@ -7,5 +7,6 @@ pub const DecodeError = error{
     InvalidTypes,
     InvalidValueTypes,
     InvalidInstructions,
+    InvalidExportKind,
     UnexpectedEof,
 } || std.Io.Reader.Error || std.Io.Reader.TakeLeb128Error || std.mem.Allocator.Error;
