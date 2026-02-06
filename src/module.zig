@@ -357,6 +357,8 @@ test "parse add" {
 
     // Export section
     try testing.expectEqual(1, module.exports.items.len);
+    try testing.expectEqualStrings("add", module.exports.items[0].name);
+    try testing.expectEqual(ExportsDesc.fromByte(0x00, 0), module.exports.items[0].desc);
 
     // Code section
     try testing.expectEqual(1, module.codes.items.len);
